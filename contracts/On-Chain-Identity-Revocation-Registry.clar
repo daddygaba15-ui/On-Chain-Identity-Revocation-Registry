@@ -192,3 +192,103 @@
         (ok new-owner)
     )
 )
+
+
+(define-data-var analytics-enabled bool true)
+
+(define-map institution-metrics principal {
+    total-issued: uint,
+    total-revoked: uint,
+    first-credential-block: uint,
+    last-activity-block: uint
+})
+
+(define-map global-analytics uint {
+    total-institutions: uint,
+    total-credentials: uint,
+    total-revocations: uint,
+    most-active-block: uint
+})
+
+(define-read-only (get-institution-analytics (institution principal))
+    (let
+        (
+            (metrics (default-to {
+                total-issued: u0,
+                total-revoked: u0,
+                first-credential-block: u0,
+                last-activity-block: u0
+            } (map-get? institution-metrics institution)))
+        )
+        (ok {
+            total-issued: (get total-issued metrics),
+            total-revoked: (get total-revoked metrics),
+            revocation-rate: (if (> (get total-issued metrics) u0)
+                (/ (* (get total-revoked metrics) u100) (get total-issued metrics))
+                u0
+            ),
+            active-credentials: (- (get total-issued metrics) (get total-revoked metrics)),
+            first-credential-block: (get first-credential-block metrics),
+            last-activity-block: (get last-activity-block metrics)
+        })
+    )
+)
+
+(define-read-only (get-global-analytics)
+    (let
+        (
+            (analytics (default-to {
+                total-institutions: u0,
+                total-credentials: u0,
+                total-revocations: u0,
+                most-active-block: u0
+            } (map-get? global-analytics u1)))
+        )
+        (ok {
+            total-institutions: (get total-institutions analytics),
+            total-credentials: (get total-credentials analytics),
+            total-revocations: (get total-revocations analytics),
+            global-revocation-rate: (if (> (get total-credentials analytics) u0)
+                (/ (* (get total-revocations analytics) u100) (get total-credentials analytics))
+                u0
+            ),
+            active-credentials: (- (get total-credentials analytics) (get total-revocations analytics)),
+            most-active-block: (get most-active-block analytics)
+        })
+    )
+)
+
+(define-read-only (get-credential-trends (start-block uint) (end-block uint))
+    (let
+        (
+            (block-range (- end-block start-block))
+        )
+        (asserts! (<= start-block end-block) ERR_INVALID_INPUT)
+        (asserts! (<= block-range u10000) ERR_INVALID_INPUT)
+        (ok {
+            block-range: block-range,
+            start-block: start-block,
+            end-block: end-block,
+            trend-available: true
+        })
+    )
+)
+
+(define-private (update-institution-metrics (institution principal) (is-revocation bool))
+    (let
+        (
+            (current-metrics (default-to {
+                total-issued: u0,
+                total-revoked: u0,
+                first-credential-block: stacks-block-height,
+                last-activity-block: stacks-block-height
+            } (map-get? institution-metrics institution)))
+        )
+        (map-set institution-metrics institution {
+            total-issued: (if is-revocation (get total-issued current-metrics) (+ (get total-issued current-metrics) u1)),
+            total-revoked: (if is-revocation (+ (get total-revoked current-metrics) u1) (get total-revoked current-metrics)),
+            first-credential-block: (get first-credential-block current-metrics),
+            last-activity-block: stacks-block-height
+        })
+    )
+)
