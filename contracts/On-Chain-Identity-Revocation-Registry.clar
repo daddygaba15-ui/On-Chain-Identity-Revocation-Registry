@@ -5,6 +5,9 @@
 (define-constant ERR_INVALID_INPUT (err u103))
 (define-constant ERR_ALREADY_REVOKED (err u104))
 
+(define-constant ERR_DELEGATION_NOT_FOUND (err u105))
+(define-constant ERR_DELEGATION_EXPIRED (err u106))
+
 (define-data-var contract-owner principal tx-sender)
 
 (define-map institutions principal {
@@ -290,5 +293,87 @@
             first-credential-block: (get first-credential-block current-metrics),
             last-activity-block: stacks-block-height
         })
+    )
+)
+
+
+(define-map delegations 
+    { institution: principal, delegate: principal }
+    { 
+        granted-at: uint,
+        expires-at: uint,
+        can-verify: bool,
+        can-view-metrics: bool,
+        active: bool
+    }
+)
+
+(define-map institution-delegates principal (list 100 principal))
+
+(define-read-only (get-delegation-info (institution principal) (delegate principal))
+    (map-get? delegations { institution: institution, delegate: delegate })
+)
+
+(define-read-only (is-active-delegate (institution principal) (delegate principal))
+    (match (map-get? delegations { institution: institution, delegate: delegate })
+        delegation-info 
+            (and 
+                (get active delegation-info)
+                (<= stacks-block-height (get expires-at delegation-info))
+            )
+        false
+    )
+)
+
+(define-read-only (get-institution-delegates-list (institution principal))
+    (default-to (list) (map-get? institution-delegates institution))
+)
+
+(define-public (grant-delegation 
+    (delegate principal) 
+    (duration-blocks uint)
+    (can-verify bool)
+    (can-view-metrics bool))
+    (let
+        (
+            (caller tx-sender)
+            (current-block stacks-block-height)
+            (expires-at (+ current-block duration-blocks))
+            (existing-delegates (get-institution-delegates-list caller))
+        )
+        (asserts! (is-institution caller) ERR_UNAUTHORIZED)
+        (asserts! (> duration-blocks u0) ERR_INVALID_INPUT)
+        (asserts! (<= duration-blocks u52560) ERR_INVALID_INPUT)
+        
+        (map-set delegations 
+            { institution: caller, delegate: delegate }
+            {
+                granted-at: current-block,
+                expires-at: expires-at,
+                can-verify: can-verify,
+                can-view-metrics: can-view-metrics,
+                active: true
+            }
+        )
+        
+        (map-set institution-delegates caller
+            (unwrap-panic (as-max-len? (append existing-delegates delegate) u100))
+        )
+        
+        (ok { delegate: delegate, expires-at: expires-at })
+    )
+)
+
+(define-public (revoke-delegation (delegate principal))
+    (let
+        (
+            (caller tx-sender)
+            (delegation-key { institution: caller, delegate: delegate })
+            (delegation (unwrap! (map-get? delegations delegation-key) ERR_DELEGATION_NOT_FOUND))
+        )
+        (asserts! (is-institution caller) ERR_UNAUTHORIZED)
+        
+        (map-set delegations delegation-key (merge delegation { active: false }))
+        (ok delegate)
     )
 )
