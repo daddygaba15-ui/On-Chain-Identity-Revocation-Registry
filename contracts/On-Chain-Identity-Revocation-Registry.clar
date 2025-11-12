@@ -377,3 +377,87 @@
         (ok delegate)
     )
 )
+
+
+(define-constant ERR_CREDENTIAL_EXPIRED (err u107))
+
+(define-map credential-expirations (string-ascii 64) {
+    expires-at: uint,
+    renewable: bool,
+    renewal-count: uint,
+    last-renewed-at: (optional uint)
+})
+
+(define-map renewal-requests {
+    credential-id: (string-ascii 64),
+    requester: (string-ascii 64)
+} {
+    requested-at: uint,
+    status: (string-ascii 20)
+})
+
+(define-read-only (get-expiration-info (credential-id (string-ascii 64)))
+    (map-get? credential-expirations credential-id)
+)
+
+(define-read-only (is-credential-expired (credential-id (string-ascii 64)))
+    (match (map-get? credential-expirations credential-id)
+        expiration-data (> stacks-block-height (get expires-at expiration-data))
+        false
+    )
+)
+
+(define-read-only (get-renewal-status (credential-id (string-ascii 64)) (requester (string-ascii 64)))
+    (map-get? renewal-requests { credential-id: credential-id, requester: requester })
+)
+
+(define-public (issue-credential-with-expiry 
+    (credential-id (string-ascii 64))
+    (holder (string-ascii 64))
+    (expiry-blocks uint)
+    (renewable bool))
+    (let
+        (
+            (caller tx-sender)
+            (current-block stacks-block-height)
+            (expires-at (+ current-block expiry-blocks))
+        )
+        (asserts! (is-institution caller) ERR_UNAUTHORIZED)
+        (asserts! (> (len credential-id) u0) ERR_INVALID_INPUT)
+        (asserts! (> expiry-blocks u0) ERR_INVALID_INPUT)
+        
+        (try! (issue-credential credential-id holder))
+        
+        (map-set credential-expirations credential-id {
+            expires-at: expires-at,
+            renewable: renewable,
+            renewal-count: u0,
+            last-renewed-at: none
+        })
+        
+        (ok credential-id)
+    )
+)
+
+(define-public (renew-credential (credential-id (string-ascii 64)) (extension-blocks uint))
+    (let
+        (
+            (caller tx-sender)
+            (current-block stacks-block-height)
+            (credential (unwrap! (map-get? credentials credential-id) ERR_NOT_FOUND))
+            (expiry-data (unwrap! (map-get? credential-expirations credential-id) ERR_NOT_FOUND))
+        )
+        (asserts! (is-eq caller (get issuer credential)) ERR_UNAUTHORIZED)
+        (asserts! (get renewable expiry-data) ERR_UNAUTHORIZED)
+        (asserts! (> extension-blocks u0) ERR_INVALID_INPUT)
+        
+        (map-set credential-expirations credential-id {
+            expires-at: (+ current-block extension-blocks),
+            renewable: (get renewable expiry-data),
+            renewal-count: (+ (get renewal-count expiry-data) u1),
+            last-renewed-at: (some current-block)
+        })
+        
+        (ok credential-id)
+    )
+)
